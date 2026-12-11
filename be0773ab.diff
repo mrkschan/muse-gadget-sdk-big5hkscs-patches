@@ -1,0 +1,70 @@
+diff --git a/esp32/tools/muse/gen_cjk_noto_font.sh b/esp32/tools/muse/gen_cjk_noto_font.sh
+index 331d1d28..1bbad1a2 100755
+--- a/esp32/tools/muse/gen_cjk_noto_font.sh
++++ b/esp32/tools/muse/gen_cjk_noto_font.sh
+@@ -13,9 +13,35 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-# Regenerates components/muse/fonts/muse_font_cjk_noto_16.c: Noto Sans SC
+-# Medium at 16 px, 4 bpp, for CJK punctuation, kana, the 6763 hanzi of GB2312
+-# and the fullwidth forms. Needs curl, python3 and npx.
++# Regenerates components/muse/fonts/muse_font_cjk_noto_16.c: Noto Sans HK
++# Medium at 16 px, 4 bpp, for CJK punctuation, kana, Big5 Level 1
++# Traditional hanzi (5,428 hanzi) plus Cantonese HKSCS characters, and the
++# fullwidth forms. Needs curl, python3 and npx.
++#
++# This is a drop-in replacement for the stock script in
++# esp32/tools/muse/gen_cjk_noto_font.sh, which is GB2312-only:
++# it downloads NotoSansSC-Medium.otf and covers only the 6,763 hanzi of
++# GB2312, so Traditional-only characters such as 識 寫 幾 萬 個 門 幫
++# show as tofu boxes. This version instead downloads
++# NotoSansHK-Medium.otf and covers Big5 Level 1 (hi byte 0xA4-0xC6),
++# plus 嘢 咗 哋 喺 嗰 啲 冇 唔 係 俾.
++#
++# Trimmed on purpose: the full Big5HKSCS set is 15,316 hanzi, ~2 MB
++# compiled, too big for board with 4 MB app slot. This version is
++# 5,428 hanzi / 5,905 glyphs total, ~740 KB compiled vs ~910 KB stock,
++# saving ~170 KB.
++#
++# Reproducing / surviving an SDK update:
++#   Upstream muse-gadget-sdk will overwrite this file on `git pull`
++#   (it is tracked upstream as the GB2312 version). Keep this copy
++#   outside the SDK checkout, and after pulling, copy it back over
++#   esp32/tools/muse/gen_cjk_noto_font.sh, then run it from esp32/:
++#       sh tools/muse/gen_cjk_noto_font.sh
++#   Then rebuild: tools/muse/board.sh build <board>
++#   and flash:    tools/muse/board.sh flash <board>
++#   If upstream changed lv_font_conv, the font size, or the output
++#   path in the meantime, diff this file against the new upstream
++#   version first and carry those changes forward.
+ set -eu
+ 
+ HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+@@ -24,15 +50,22 @@ TMP="$(mktemp -d)"
+ trap 'rm -rf "$TMP"' EXIT
+ 
+ curl -fsSL -o "$TMP/noto.otf" \
+-    "https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf"
++    "https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/HK/NotoSansHK-Medium.otf"
+ HANZI=$(python3 -c '
+ cps = set()
+-for hi in range(0xB0, 0xF8):
+-    for lo in range(0xA1, 0xFF):
++# Big5 Level 1 only: hi 0xA4-0xC6, the most common Traditional characters
++for hi in range(0xA4, 0xC7):
++    for lo in list(range(0x40, 0x7F)) + list(range(0x80, 0xFF)):
+         try:
+-            cps.add(ord(bytes([hi, lo]).decode("gb2312")))
++            cp = ord(bytes([hi, lo]).decode("big5hkscs"))
+         except UnicodeDecodeError:
+             pass
++        else:
++            if 0x4E00 <= cp <= 0x9FFF:
++                cps.add(cp)
++# Cantonese HKSCS characters, added explicitly (some are already in
++# Level 1; the set deduplicates them)
++cps.update(ord(c) for c in "嘢咗哋喺嗰啲冇唔係俾")
+ print(",".join(hex(c) for c in sorted(cps)))')
+ npx -y lv_font_conv@1.5.3 --font "$TMP/noto.otf" --size 16 --bpp 4 \
+     --format lvgl --lv-font-name muse_font_cjk_noto_16 --no-compress \
