@@ -1,49 +1,243 @@
+diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
+index 797af12a..5f092c0e 100644
+--- a/esp32/components/muse/CMakeLists.txt
++++ b/esp32/components/muse/CMakeLists.txt
+@@ -129,6 +129,7 @@ if(CONFIG_MUSE_ENABLED)
+     list(APPEND srcs "muse_chat_text.c")
+     if(CONFIG_MUSE_CJK_FONT_NOTO)
+         list(APPEND srcs "fonts/muse_font_cjk_noto_16.c")   # captions' CJK fallback
++        list(APPEND srcs "fonts/muse_font_cjk_unifont_16.c")   # Unifont fallback for what Noto lacks
+     elseif(CONFIG_MUSE_CJK_FONT)
+         list(APPEND srcs "fonts/muse_font_cjk_16.c")
+     endif()
+diff --git a/esp32/components/muse/Kconfig b/esp32/components/muse/Kconfig
+index b184b7eb..32df020a 100644
+--- a/esp32/components/muse/Kconfig
++++ b/esp32/components/muse/Kconfig
+@@ -554,11 +554,15 @@ menu "Muse"
+         depends on MUSE_CJK_FONT
+         default n
+         help
+-            Anti-aliased Noto Sans SC Medium at 16 px in place of Unifont's
+-            1-bit bitmaps, in the same 16 px cell. Covers the 6763 hanzi of
+-            GB2312 rather than every CJK Unified Ideograph, and no Hangul:
+-            rarer characters and Korean show as boxes. Takes about 910 KB of
+-            flash, against about 1.2 MB.
++            Anti-aliased Noto Sans HK Medium at 16 px in place of Unifont's
++            1-bit bitmaps, in the same 16 px cell. Covers Big5 Level 1
++            Traditional hanzi (5,428) plus Cantonese characters, and falls
++            back to a trimmed GNU Unifont (about 300 KB) for the Simplified
++            hanzi, Japanese kanji, KS X 1001 Hangul syllables and Hangul
++            jamo that Noto lacks. Takes about 1,050 KB of flash in total,
++            against about 1.2 MB for Unifont alone. The stock font files
++            this replaces are GB2312-only Noto Sans SC (6,763 hanzi,
++            about 910 KB, no Hangul); see tools/muse/gen_cjk_noto_font.sh.
+
+     config MUSE_LATIN_FONT
+         bool "Show Vietnamese and other accented letters in captions"
+diff --git a/esp32/components/muse/muse_lang.c b/esp32/components/muse/muse_lang.c
+index 73719f53..aa7b7e88 100644
+--- a/esp32/components/muse/muse_lang.c
++++ b/esp32/components/muse/muse_lang.c
+@@ -628,6 +628,7 @@ LV_FONT_DECLARE(muse_font_latin_16)
+ #if CONFIG_MUSE_CJK_FONT_NOTO
+ LV_FONT_DECLARE(muse_font_cjk_noto_16)
+ #define LABEL_CJK_FONT muse_font_cjk_noto_16
++LV_FONT_DECLARE(muse_font_cjk_unifont_16)
+ #elif CONFIG_MUSE_CJK_FONT
+ LV_FONT_DECLARE(muse_font_cjk_16)
+ #define LABEL_CJK_FONT muse_font_cjk_16
+@@ -643,7 +644,20 @@ const lv_font_t *muse_lang_label_font(const char *text, const lv_font_t *plain)
+         static lv_font_t cjk_fb;
+         if (!cjk_fb.get_glyph_dsc) {
+             cjk_fb = LABEL_CJK_FONT;
++#if CONFIG_MUSE_CJK_FONT_NOTO
++            /* Noto first, then the Unifont fallback, then Latin/unscii:
++             * LVGL follows .fallback recursively, but each font has only
++             * one .fallback pointer, so the Unifont link needs its own
++             * copy - the generated font is const and must not be edited. */
++            static lv_font_t uni_fb;
++            uni_fb = muse_font_cjk_unifont_16;
+ #if CONFIG_MUSE_LATIN_FONT
++            uni_fb.fallback = &muse_font_latin_16;
++#else
++            uni_fb.fallback = &lv_font_unscii_16;
++#endif
++            cjk_fb.fallback = &uni_fb;
++#elif CONFIG_MUSE_LATIN_FONT
+             cjk_fb.fallback = &muse_font_latin_16;
+ #else
+             cjk_fb.fallback = &lv_font_unscii_16;
+diff --git a/esp32/components/muse/muse_subs.c b/esp32/components/muse/muse_subs.c
+index 83bdadb2..67709a5a 100644
+--- a/esp32/components/muse/muse_subs.c
++++ b/esp32/components/muse/muse_subs.c
+@@ -39,6 +39,7 @@
+ #if CONFIG_MUSE_CJK_FONT_NOTO
+ LV_FONT_DECLARE(muse_font_cjk_noto_16)
+ #define CJK_FONT muse_font_cjk_noto_16
++LV_FONT_DECLARE(muse_font_cjk_unifont_16)
+ #elif CONFIG_MUSE_CJK_FONT
+ LV_FONT_DECLARE(muse_font_cjk_16)
+ #define CJK_FONT muse_font_cjk_16
+@@ -240,7 +241,22 @@ static void geometry(const muse_board_t *b)
+     static lv_font_t cjk;
+     if (s_font != &cjk) {
+         cjk = *s_font;
++#if CONFIG_MUSE_CJK_FONT_NOTO
++        /* Montserrat first, then Noto, then the Unifont fallback:
++         * LVGL follows .fallback recursively, but each font has only
++         * one .fallback pointer, so each link needs its own copy -
++         * the generated fonts are const and must not be edited.
++         * The Unifont copy ends the chain (NULL): Montserrat, the
++         * head of the chain, already covers ASCII and Latin. */
++        static lv_font_t cjk_fb, uni_fb;
++        cjk_fb = CJK_FONT;
++        uni_fb = muse_font_cjk_unifont_16;
++        uni_fb.fallback = NULL;
++        cjk_fb.fallback = &uni_fb;
++        cjk.fallback = &cjk_fb;
++#else
+         cjk.fallback = &CJK_FONT;
++#endif
+         s_font = &cjk;
+     }
+ #endif
+diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
+index 9d12dea6..c0e43251 100644
+--- a/esp32/components/muse/muse_ui.c
++++ b/esp32/components/muse/muse_ui.c
+@@ -1080,6 +1080,9 @@ LV_FONT_DECLARE(muse_font_cjk_noto_16)
+ LV_FONT_DECLARE(muse_font_cjk_16)
+ #define CJK_FONT muse_font_cjk_16
+ #endif
++#if CONFIG_MUSE_CJK_FONT_NOTO
++LV_FONT_DECLARE(muse_font_cjk_unifont_16)
++#endif
+ #if CONFIG_MUSE_LATIN_FONT
+ LV_FONT_DECLARE(muse_font_latin_16)
+ #endif
+@@ -1120,10 +1123,28 @@ static const lv_font_t *caption_font(void)
+ #endif
+ #if CONFIG_MUSE_CJK_FONT
+         font.fallback = &CJK_FONT;
+-#if CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_EMOJI
++#if CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_EMOJI || CONFIG_MUSE_CJK_FONT_NOTO
+         static lv_font_t cjk;   /* and a copy of that for accented letters and emoji among CJK */
+         cjk = CJK_FONT;
++#if CONFIG_MUSE_CJK_FONT_NOTO
++        /* Noto first, then the Unifont fallback, then Latin/emoji:
++         * LVGL follows .fallback recursively, but each font has only
++         * one .fallback pointer, so each link needs its own copy -
++         * the generated fonts are const and must not be edited.
++         * The NOTO guard also covers the case where neither LATIN
++         * nor EMOJI is on: without it the copy above would not exist
++         * and the fallback would be lost. */
++        static lv_font_t uni;
++        uni = muse_font_cjk_unifont_16;
+ #if CONFIG_MUSE_LATIN_FONT
++        uni.fallback = latin_caption_font();
++#elif CONFIG_MUSE_EMOJI
++        uni.fallback = &muse_font_emoji_16;
++#else
++        uni.fallback = NULL;
++#endif
++        cjk.fallback = &uni;
++#elif CONFIG_MUSE_LATIN_FONT
+         cjk.fallback = latin_caption_font();
+ #else
+         cjk.fallback = &muse_font_emoji_16;
 diff --git a/esp32/tools/muse/gen_cjk_noto_font.sh b/esp32/tools/muse/gen_cjk_noto_font.sh
-index 331d1d28..1bbad1a2 100755
+index 331d1d28..e697724c 100755
 --- a/esp32/tools/muse/gen_cjk_noto_font.sh
 +++ b/esp32/tools/muse/gen_cjk_noto_font.sh
-@@ -13,9 +13,35 @@
+@@ -13,29 +13,200 @@
  # See the License for the specific language governing permissions and
  # limitations under the License.
- 
+
 -# Regenerates components/muse/fonts/muse_font_cjk_noto_16.c: Noto Sans SC
 -# Medium at 16 px, 4 bpp, for CJK punctuation, kana, the 6763 hanzi of GB2312
 -# and the fullwidth forms. Needs curl, python3 and npx.
-+# Regenerates components/muse/fonts/muse_font_cjk_noto_16.c: Noto Sans HK
-+# Medium at 16 px, 4 bpp, for CJK punctuation, kana, Big5 Level 1
-+# Traditional hanzi (5,428 hanzi) plus Cantonese HKSCS characters, and the
-+# fullwidth forms. Needs curl, python3 and npx.
++# Regenerates TWO fonts in components/muse/fonts/:
++#   muse_font_cjk_noto_16.c       — Noto Sans HK Medium, 16 px, 4 bpp
++#   muse_font_cjk_unifont_16.c   — GNU Unifont 16.0.04, 16 px, 1 bpp,
++#                                   fallback for what Noto lacks
++# Te fallback chain in PATCHES/ is unconditional whenever
++# CONFIG_MUSE_CJK_FONT_NOTO is on.
++# Needs curl, python3, npx and shasum.
 +#
-+# This is a drop-in replacement for the stock script in
-+# esp32/tools/muse/gen_cjk_noto_font.sh, which is GB2312-only:
-+# it downloads NotoSansSC-Medium.otf and covers only the 6,763 hanzi of
-+# GB2312, so Traditional-only characters such as 識 寫 幾 萬 個 門 幫
-+# show as tofu boxes. This version instead downloads
-+# NotoSansHK-Medium.otf and covers Big5 Level 1 (hi byte 0xA4-0xC6),
-+# plus 嘢 咗 哋 喺 嗰 啲 冇 唔 係 俾.
++# 1. Noto (primary, anti-aliased): Noto Sans HK Medium at 16 px, 4 bpp,
++#    for CJK punctuation, kana, Big5 Level 1 Traditional hanzi plus an
++#    explicit Cantonese supplement (see part 1: the original HKSCS list,
++#    plus the characters from the Cantonese passage from
++#    https://evchk.fandom.com/zh/wiki/%E9%A6%99%E6%B8%AF%E5%9C%B0%E9%81%93%E4%BF%97%E8%AA%9E),
++#    and the fullwidth forms. 5,461 hanzi in the generation list.
++#    This is the trimmed Traditional font that replaced the stock
++#    GB2312-only Noto Sans SC (6,763 hanzi), whose Traditional-only
++#    characters such as 識 寫 幾 萬 個 門 幫 showed as tofu boxes.
++#    5,940 glyphs total, glyph bitmap 706,909 bytes, ~754 KB compiled
++#    vs ~910 KB stock.
 +#
-+# Trimmed on purpose: the full Big5HKSCS set is 15,316 hanzi, ~2 MB
-+# compiled, too big for board with 4 MB app slot. This version is
-+# 5,428 hanzi / 5,905 glyphs total, ~740 KB compiled vs ~910 KB stock,
-+# saving ~170 KB.
++# 2. Unifont fallback (1-bit bitmaps, same 16 px cell): ONLY what Noto
++#    lacks — nothing already in Noto is duplicated here:
++#      - Hanzi: (GB2312 hanzi UNION Shift_JIS kanji) MINUS the Noto
++#        hanzi set, plus 暓攋㩄娿 (Cantonese passage characters Noto
++#        Sans HK lacks) = 4,842 hanzi
++#      - Hangul syllables: KS X 1001 only, decoded via euc_kr
++#        = 2,350 syllables (NOT all 11,172 Hangul syllables)
++#      - Hangul jamo: 0x1100-0x11FF and 0x3130-0x318F (352 glyphs)
++#      - Compatibility ideographs: 0xF900-0xFAFF (512 glyphs)
++#      - NOT included: kana, CJK punctuation, fullwidth forms
++#        (0x3000-0x30FF, 0xFF00-0xFFEF) — Noto already has them.
++#    Total: 8,056 glyphs, glyph bitmap 233,287 bytes, ~298 KB compiled
++#    (bitmap + glyph descriptors; same estimator that gives ~1.2 MB
++#    for stock Unifont and ~910 KB for stock Noto).
++#    Verified present in the fallback: 识 写 个 门 帮, Japanese-only
++#    kanji 働 込 峠 辻 栃 畑 匂 凪 噂 澪, Korean 안녕하세요 한국어.
++#    Note 几 and 私 日 本 語 話 先 生 are NOT in the fallback — they
++#    are already in the Noto font, so they render there, in Noto.
++#
++# Size math (lcd349, 4 MB app slot = 4,194,304 bytes):
++#   stock Noto build, measured 2026-12-11:  total image 3,324,781
++#                                            bytes, 869,523 free
++#   trimmed Noto instead of stock:         - ~169 KB  (924 -> 754 KB)
++#   + Unifont fallback:                    + ~298 KB
++#   estimated total image:                 ~3,453,289 bytes
++#   estimated free in a 4M slot:           ~741,015 bytes (~724 KiB)
++#   For comparison, the full Unifont minus Noto (27,119 glyphs,
++#   measured 1,005,146 bytes) would leave only ~38 KB free — too
++#   tight. The trimmed fallback is what makes this fit.
++#
++# Use: this script does NOT run as part of `tools/muse/board.sh build`.
++# The build just compiles whatever .c files are already in
++# components/muse/fonts/. Run this script once to (re)generate them,
++# then build and flash as usual. The C code that chains the fallback
++# lives in PATCHES/ (see cjk-fallback-v2/README.md) and is
++# unconditional whenever CONFIG_MUSE_CJK_FONT_NOTO is on — there is no
++# third Kconfig option to set. Without NOTO, the fallback .c file is
++# not compiled in and behaviour is unchanged.
 +#
 +# Reproducing / surviving an SDK update:
 +#   Upstream muse-gadget-sdk will overwrite this file on `git pull`
-+#   (it is tracked upstream as the GB2312 version). Keep this copy
-+#   outside the SDK checkout, and after pulling, copy it back over
-+#   esp32/tools/muse/gen_cjk_noto_font.sh, then run it from esp32/:
-+#       sh tools/muse/gen_cjk_noto_font.sh
++#   (it is tracked upstream as the GB2312-only version). Keep this
++#   copy outside the SDK checkout, and after pulling, copy it back
++#   over esp32/tools/muse/gen_cjk_noto_font.sh, then run it from esp32/:
++#       cp gen_cjk_noto_font.sh <sdk>/esp32/tools/muse/gen_cjk_noto_font.sh
++#       cd <sdk>/esp32 && sh tools/muse/gen_cjk_noto_font.sh
 +#   Then rebuild: tools/muse/board.sh build <board>
 +#   and flash:    tools/muse/board.sh flash <board>
 +#   If upstream changed lv_font_conv, the font size, or the output
-+#   path in the meantime, diff this file against the new upstream
++#   paths in the meantime, diff this file against the new upstream
 +#   version first and carry those changes forward.
  set -eu
- 
+
  HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-@@ -24,15 +50,22 @@ TMP="$(mktemp -d)"
+-OUT="$HERE/components/muse/fonts/muse_font_cjk_noto_16.c"
+ TMP="$(mktemp -d)"
  trap 'rm -rf "$TMP"' EXIT
- 
+
++# --- 1. Noto Sans HK (primary) -------------------------------------------
++OUT="$HERE/components/muse/fonts/muse_font_cjk_noto_16.c"
  curl -fsSL -o "$TMP/noto.otf" \
 -    "https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf"
 +    "https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/HK/NotoSansHK-Medium.otf"
@@ -64,7 +258,107 @@ index 331d1d28..1bbad1a2 100755
 +                cps.add(cp)
 +# Cantonese HKSCS characters, added explicitly (some are already in
 +# Level 1; the set deduplicates them)
-+cps.update(ord(c) for c in "嘢咗哋喺嗰啲冇唔係俾")
++# Cantonese supplement, explicit: the original HKSCS list, plus every
++# character from the Cantonese passage from 香港地道俗語,
++# from both fonts and that Noto Sans HK has a real glyph for, plus the
++# passage characters that were previously only in the Unifont fallback
++# and are moved up to Noto here (the fallback set below subtracts this
++# same set, so they are not duplicated there). 暓攋㩄娿 from that
++# passage are NOT here: Noto Sans HK has no glyph for them, so they
++# are added to the Unifont fallback in part 2 instead.
++cps.update(ord(c) for c in "嘢咗哋喺嗰啲冇唔係俾"
++                           "嘅嚟佢孭鑊…咁餸跴揾屌搵靚揈捹弶枱︰戇嘜嘥冚攞嚡"
++                           "睇揸嬲畀炖嗲菇吓屙哿庹")
  print(",".join(hex(c) for c in sorted(cps)))')
  npx -y lv_font_conv@1.5.3 --font "$TMP/noto.otf" --size 16 --bpp 4 \
      --format lvgl --lv-font-name muse_font_cjk_noto_16 --no-compress \
+     -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r "$HANZI" -o "$TMP/font.c"
+ sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' -e "s|$TMP/||g" "$TMP/font.c" > "$OUT"
+ echo "wrote $OUT"
++
++# --- 2. GNU Unifont fallback (only what Noto lacks) -----------------------
++OUT="$HERE/components/muse/fonts/muse_font_cjk_unifont_16.c"
++UNIFONT_VERSION=16.0.04
++UNIFONT_SHA256=0e3981ab552231b5a2a870f2b61741903a4bf25c23ef5aeb05fdced1b3c7af4d
++curl -fsSL -o "$TMP/unifont.otf" \
++    "https://unifoundry.com/pub/unifont/unifont-$UNIFONT_VERSION/font-builds/unifont-$UNIFONT_VERSION.otf"
++echo "$UNIFONT_SHA256  $TMP/unifont.otf" | shasum -a 256 -c - >/dev/null
++FB_RANGES=$(python3 -c '
++# Noto hanzi set, exactly as in part 1 above
++noto = set()
++for hi in range(0xA4, 0xC7):
++    for lo in list(range(0x40, 0x7F)) + list(range(0x80, 0xFF)):
++        try:
++            cp = ord(bytes([hi, lo]).decode("big5hkscs"))
++        except UnicodeDecodeError:
++            pass
++        else:
++            if 0x4E00 <= cp <= 0x9FFF:
++                noto.add(cp)
++# Same Cantonese supplement as part 1 (original list + the
++# Cantonese passage characters added to / moved up to
++# Noto), so none of them is duplicated in the fallback.
++noto.update(ord(c) for c in "嘢咗哋喺嗰啲冇唔係俾"
++                            "嘅嚟佢孭鑊…咁餸跴揾屌搵靚揈捹弶枱︰戇嘜嘥冚攞嚡"
++                            "睇揸嬲畀炖嗲菇吓屙哿庹")
++# GB2312 hanzi (Simplified, incl. characters shared with Traditional)
++gb = set()
++for hi in range(0xB0, 0xF8):
++    for lo in range(0xA1, 0xFF):
++        try:
++            cp = ord(bytes([hi, lo]).decode("gb2312"))
++        except UnicodeDecodeError:
++            pass
++        else:
++            if 0x4E00 <= cp <= 0x9FFF:
++                gb.add(cp)
++# Shift_JIS kanji (JIS X 0208)
++sj = set()
++for hi in list(range(0x81, 0xA0)) + list(range(0xE0, 0xFD)):
++    for lo in list(range(0x40, 0x7F)) + list(range(0x80, 0xFD)):
++        try:
++            cp = ord(bytes([hi, lo]).decode("shift_jis"))
++        except UnicodeDecodeError:
++            pass
++        else:
++            if 0x4E00 <= cp <= 0x9FFF:
++                sj.add(cp)
++# Hangul syllables, KS X 1001 only (euc_kr rows 0xB0-0xC8)
++hangul = set()
++for hi in range(0xB0, 0xC9):
++    for lo in range(0xA1, 0xFF):
++        try:
++            cp = ord(bytes([hi, lo]).decode("euc_kr"))
++        except UnicodeDecodeError:
++            pass
++        else:
++            if 0xAC00 <= cp <= 0xD7AF:
++                hangul.add(cp)
++# Fallback set: hanzi Noto lacks, plus Hangul, jamo, compatibility
++# ideographs. No kana / punctuation / fullwidth: Noto already has them.
++cps = ((gb | sj) - noto) | hangul
++# Cantonese passage characters that Noto Sans HK lacks:
++# 暓 U+6693, 攋 U+650B, 㩄 U+3A44 (CJK Extension A), 娿 U+5A3F.
++# GNU Unifont has all four, so they live in the fallback.
++cps.update(ord(c) for c in "暓攋㩄娿")
++cps.update(range(0x1100, 0x1200))   # Hangul jamo
++cps.update(range(0x3130, 0x3190))   # Hangul compatibility jamo
++cps.update(range(0xF900, 0xFB00))   # CJK compatibility ideographs
++# Coalesce into contiguous ranges, one comma-separated -r argument
++# (coalesced ranges, ~40 KB — well under the per-argument limit).
++ordered = sorted(cps)
++ranges = []
++start = prev = ordered[0]
++for cp in ordered[1:]:
++    if cp == prev + 1:
++        prev = cp
++    else:
++        ranges.append((start, prev))
++        start = prev = cp
++ranges.append((start, prev))
++print(",".join((hex(a) + "-" + hex(b)) if a != b else hex(a) for a, b in ranges))')
++npx -y lv_font_conv@1.5.3 --font "$TMP/unifont.otf" --size 16 --bpp 1 \
++    --format lvgl --lv-font-name muse_font_cjk_unifont_16 --no-compress \
++    -r "$FB_RANGES" -o "$TMP/font_unifont.c"
++sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' -e "s|$TMP/||g" "$TMP/font_unifont.c" > "$OUT"
++echo "wrote $OUT"
