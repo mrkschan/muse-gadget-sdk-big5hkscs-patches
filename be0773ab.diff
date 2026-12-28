@@ -240,6 +240,19 @@ index 9d12dea6..2631ba5f 100644
  #endif
  #if CONFIG_MUSE_LATIN_FONT
              muse_state_set_latin_page(w / lv_font_get_glyph_width(&muse_font_latin_16, 'M', ' '), lines);
+diff --git a/esp32/devices/sdkconfig.muse-waveshare-s3-lcd349 b/esp32/devices/sdkconfig.muse-waveshare-s3-lcd349
+index 2c3a2e32..adb9b325 100644
+--- a/esp32/devices/sdkconfig.muse-waveshare-s3-lcd349
++++ b/esp32/devices/sdkconfig.muse-waveshare-s3-lcd349
+@@ -48,3 +48,8 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+ CONFIG_SPIRAM_IGNORE_NOTFOUND=n
+ CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
++
++# Traditional Chinese / Cantonese captions (Free HK Kai + Noto Light
++# subset + Unifont fallback; see tools/muse/gen_cjk_noto_font.sh).
++CONFIG_MUSE_CJK_FONT=y
++CONFIG_MUSE_CJK_FONT_NOTO=y
 diff --git a/esp32/tools/muse/gen_cjk_noto_font.sh b/esp32/tools/muse/gen_cjk_noto_font.sh
 index 331d1d28..9231b371 100755
 --- a/esp32/tools/muse/gen_cjk_noto_font.sh

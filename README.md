@@ -46,7 +46,12 @@ embedding exception.
 4. Re-generate the embedded fonts - `cd esp32/ && sh tools/muse/gen_cjk_noto_font.sh`
    (needs network access and `fontTools` for the Free HK Kai patch;
    downloads are pinned by SHA-256).
-5. Enable CJK support with `idf.py menuconfig`, i.e., `CONFIG_MUSE_CJK_FONT=y` and `CONFIG_MUSE_CJK_FONT_NOTO=y`.
-   The Free HK Kai patch also needs `CONFIG_LV_FONT_MONTSERRAT_14=y`
-   (already on in the default sdkconfig).
+5. CJK support is enabled by the patch itself: it sets
+   `CONFIG_MUSE_CJK_FONT=y` and `CONFIG_MUSE_CJK_FONT_NOTO=y` in
+   `esp32/devices/sdkconfig.muse-waveshare-s3-lcd349`, so a fresh
+   `lcd349` build needs no `menuconfig` step. An existing build
+   directory keeps its own `sdkconfig`; check both lines are `=y`
+   there, or delete the build directory and rebuild.
+   `CONFIG_LV_FONT_MONTSERRAT_14=y` is already on in the default
+   sdkconfig.
 6. Build and Flash with `tools/muse/board.sh`.
